@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+
+<head>
+
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>Image Duplicate Manager</title>
+
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='css/style.css') }}">
+
+</head>
+
+<body>
+
+<div class="topbar">
+
+    <div class="logo">
+        🖼️ Image Duplicate Manager
+    </div>
+
+    <div class="status">
+        <span id="lblStatus">
+            Aguardando análise
+        </span>
+    </div>
+
+</div>
+
+<div class="container">
+
+    <!-- ====================== -->
+    <!-- Painel esquerdo        -->
+    <!-- ====================== -->
+
+    <aside class="sidebar">
+
+        <div class="card">
+
+            <h3>
+                Nova análise
+            </h3>
+
+            <label>
+                Pasta
+            </label>
+
+            <div class="path-selector">
+
+                <input
+                        id="pasta"
+                        type="text"
+                        readonly
+                        placeholder="Nenhuma pasta selecionada">
+
+                <button
+                        id="btnEscolherPasta"
+                        title="Escolher pasta">
+
+                    📁
+
+                </button>
+
+            </div>
+
+            <label>
+                Threshold
+            </label>
+
+            <input
+                    id="threshold"
+                    type="number"
+                    value="0.92"
+                    min="0.80"
+                    max="0.99"
+                    step="0.01">
+
+            <button id="btnAnalisar">
+
+                🔍 Iniciar análise
+
+            </button>
+
+        </div>
+
+        <div class="card">
+
+            <h3>
+                Estatísticas
+            </h3>
+
+            <div class="info">
+                <span>Grupos</span>
+                <strong id="totalGrupos">-</strong>
+            </div>
+
+            <div class="info">
+                <span>Imagens</span>
+                <strong id="totalImagens">-</strong>
+            </div>
+
+            <div class="info">
+                <span>Grupo Atual</span>
+                <strong id="grupoAtual">-</strong>
+            </div>
+
+        </div>
+
+        <div class="card">
+
+            <h3>
+                Navegação
+            </h3>
+
+            <button id="btnAnterior">
+                ◀ Anterior
+            </button>
+
+            <button id="btnProximo">
+                Próximo ▶
+            </button>
+
+            <button id="btnDesfazer">
+                ↩ Desfazer última remoção
+            </button>
+
+        </div>
+
+    </aside>
+
+    <!-- ====================== -->
+    <!-- Área principal         -->
+    <!-- ====================== -->
+
+    <main class="content">
+
+        <div class="header">
+
+            <div>
+
+                <h2 id="tituloGrupo">
+                    Nenhuma análise executada
+                </h2>
+
+            </div>
+
+            <div>
+
+                <progress
+                        id="progress"
+                        value="0"
+                        max="100">
+                </progress>
+
+            </div>
+
+        </div>
+
+        <div id="painelImagens"
+             class="image-grid">
+
+            <div class="empty">
+
+                Clique em
+                <b>Iniciar análise</b>
+
+            </div>
+
+        </div>
+
+    </main>
+
+</div>
+
+<!-- ====================== -->
+<!-- Modal de visualização  -->
+<!-- ====================== -->
+
+<div
+        id="modalImagem"
+        class="modal">
+
+    <span
+            id="fecharModal"
+            class="close">
+
+        ×
+
+    </span>
+
+    <img id="imagemGrande">
+
+</div>
+
+<script
+        src="{{ url_for('static', filename='js/app.js') }}">
+</script>
+
+</body>
+
+</html>
