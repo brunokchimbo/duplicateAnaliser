@@ -16,6 +16,52 @@ UNDO_STACK = []
 PASTA_ANALISE = None
 
 
+@api.get("/api/checkpoint")
+def checkpoint():
+    """Verifica se já existe uma análise salva (possivelmente revisada
+    parcialmente) para a pasta informada. O frontend usa isso ao carregar
+    a página, ou antes de iniciar uma nova análise, para oferecer
+    'retomar' em vez de reprocessar tudo do zero."""
+
+    pasta = request.args.get("pasta")
+    if not pasta:
+        abort(400)
+
+    dados = service.checkpoint_existente(pasta)
+    if dados is None:
+        return jsonify({"existe": False})
+
+    total_imagens = sum(len(g["imagens"]) for g in dados["grupos"])
+
+    return jsonify({
+        "existe": True,
+        "threshold": dados["threshold"],
+        "timestamp": dados["timestamp"],
+        "total_grupos": len(dados["grupos"]),
+        "total_imagens": total_imagens,
+    })
+
+
+@api.post("/api/retomar")
+def retomar():
+    """Carrega os grupos de um checkpoint existente, sem rodar a análise
+    de novo. Define PASTA_ANALISE igual a /api/analisar faz, para que a
+    lixeira continue indo para o lugar certo."""
+
+    global PASTA_ANALISE
+    dados = request.get_json()
+    pasta = dados["pasta"]
+
+    PASTA_ANALISE = Path(pasta)
+
+    try:
+        grupos = service.carregar_checkpoint(pasta)
+    except FileNotFoundError:
+        return jsonify({"erro": "Nenhum checkpoint encontrado para esta pasta."}), 404
+
+    return jsonify(grupos)
+
+
 @api.post("/api/analisar")
 def analisar():
     global PASTA_ANALISE
@@ -77,6 +123,13 @@ def remover():
         "origem": str(caminho),
         "destino": str(destino)
     })
+
+    # sincroniza o checkpoint: remove essa imagem (e o grupo, se sobrar
+    # 1 ou menos) para que um F5 ou uma queda de luz depois disso não
+    # façam a imagem já removida reaparecer na revisão
+    if PASTA_ANALISE:
+        service.remover_imagem_do_checkpoint(PASTA_ANALISE, str(caminho))
+
     return jsonify({
         "success": True
     })
@@ -93,6 +146,15 @@ def desfazer():
         ultimo["destino"],
         ultimo["origem"]
     )
+
+    # Nota: o desfazer devolve o arquivo físico para o lugar original,
+    # mas não tenta reconstruir a posição exata da imagem dentro dos
+    # grupos do checkpoint (isso exigiria saber a qual grupo ela
+    # pertencia). Por segurança, o checkpoint não é alterado aqui — na
+    # pior das hipóteses, ao reabrir a tela essa imagem específica não
+    # aparece de volta no grupo, mas o arquivo já está de volta na pasta
+    # original e não foi perdido.
+
     return jsonify({
         "success": True
     })
@@ -100,6 +162,17 @@ def desfazer():
 
 @api.post("/api/manter")
 def manter():
+    """Marca uma imagem como 'manter' (e as demais do mesmo grupo como
+    'remover'), sincronizando essa decisão no checkpoint salvo em disco —
+    assim o progresso da revisão também sobrevive a uma queda de luz ou
+    F5, não só o resultado da análise."""
+
+    dados = request.get_json() or {}
+    caminho = dados.get("arquivo")
+
+    if PASTA_ANALISE and caminho:
+        service.marcar_acao(PASTA_ANALISE, caminho, "manter")
+
     return jsonify({
         "success": True
     })

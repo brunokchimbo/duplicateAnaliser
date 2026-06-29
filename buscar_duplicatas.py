@@ -56,6 +56,7 @@ O fluxo recomendado é:
 """
 
 import argparse
+import pickle
 import sys
 import time
 from dataclasses import dataclass, field
@@ -84,6 +85,19 @@ COR_GRUPO_PAR = "FFF2CC"
 COR_GRUPO_IMPAR = "DDEBF7"
 COR_MELHOR = "C6EFCE"
 COR_REMOVER = "FFC7CE"
+
+# Nome do arquivo de cache de embeddings, salvo na raiz da pasta analisada.
+# Indexado por caminho relativo -> (mtime, tamanho, embedding), para nunca
+# reprocessar pelo CLIP uma imagem que não mudou desde a última análise.
+NOME_CACHE_EMBEDDINGS = ".cache_embeddings.pkl"
+
+# Pastas que nunca devem ser varridas em busca de imagens (nem o cache nem
+# a lixeira devem ser tratados como conteúdo a analisar).
+PASTAS_IGNORADAS = {
+    ".lixeira",
+    ".git",
+    "__pycache__"
+}
 
 
 # ---------------- BARRA DE PROGRESSO (utilitário genérico) ----------------
@@ -190,13 +204,70 @@ def carregar_clip():
     return model, preprocess, device
 
 
-def extrair_embeddings(caminhos, model, preprocess, device):
+def carregar_cache_embeddings(pasta_raiz: Path) -> dict:
+    """Carrega o cache de embeddings salvo de uma análise anterior, se existir.
+    Retorna um dict {caminho_relativo_str: (mtime, tamanho, tensor_embedding)}.
+    Se o arquivo não existir, estiver corrompido, ou for de uma versão
+    incompatível, retorna um dict vazio (não trava a análise, só recalcula
+    tudo do zero como antes)."""
+
+    caminho_cache = pasta_raiz / NOME_CACHE_EMBEDDINGS
+
+    if not caminho_cache.exists():
+        return {}
+
+    try:
+        with open(caminho_cache, "rb") as f:
+            dados = pickle.load(f)
+        if not isinstance(dados, dict):
+            return {}
+        return dados
+    except Exception as e:
+        print(f"Aviso: não foi possível ler o cache de embeddings ({e}). Recalculando tudo.")
+        return {}
+
+
+def salvar_cache_embeddings(pasta_raiz: Path, cache: dict):
+    """Salva o cache em disco. Chamado tanto ao final da extração quanto
+    periodicamente durante o processo (ver extrair_embeddings), para que
+    uma queda de energia no meio do caminho não jogue fora o que já foi
+    calculado até aquele ponto."""
+
+    caminho_cache = pasta_raiz / NOME_CACHE_EMBEDDINGS
+    caminho_tmp = caminho_cache.with_suffix(".pkl.tmp")
+
+    try:
+        # Escreve num arquivo temporário e só então renomeia (replace é
+        # atômico na maioria dos sistemas de arquivo). Isso evita que uma
+        # queda de luz BEM no meio da escrita deixe o cache corrompido —
+        # na pior das hipóteses, perde-se só o cache.tmp, nunca o anterior.
+        with open(caminho_tmp, "wb") as f:
+            pickle.dump(cache, f)
+        caminho_tmp.replace(caminho_cache)
+    except Exception as e:
+        sys.stdout.write("\n")
+        print(f"Aviso: não foi possível salvar o cache de embeddings ({e}).")
+
+
+def extrair_embeddings(caminhos, model, preprocess, device, pasta_raiz: Path = None):
     import torch
+
+    # pasta_raiz é opcional para não quebrar quem chama extrair_embeddings
+    # diretamente (ex: testes). Sem ela, o cache simplesmente não é usado.
+    cache = carregar_cache_embeddings(pasta_raiz) if pasta_raiz else {}
+    cache_inicial_tamanho = len(cache)
+    reaproveitados = 0
 
     embeddings = {}
     dtype = torch.float16 if device == "cuda" else torch.float32
     total = len(caminhos)
     inicio = time.time()
+
+    # Salva o progresso a cada N imagens novas processadas, e não só ao
+    # final — assim uma queda de luz no meio das 4h só perde o intervalo
+    # entre o último checkpoint e o momento da queda, não tudo.
+    INTERVALO_SALVAR = 200
+    desde_ultimo_save = 0
 
     for i, caminho in enumerate(caminhos):
         barra_progresso(
@@ -206,6 +277,22 @@ def extrair_embeddings(caminhos, model, preprocess, device):
             prefixo="Lendo imagens",
             detalhe=caminho.name,
         )
+
+        chave = str(caminho.relative_to(pasta_raiz)) if pasta_raiz else str(caminho)
+
+        try:
+            stat = caminho.stat()
+            mtime, tamanho = stat.st_mtime, stat.st_size
+        except OSError:
+            mtime, tamanho = None, None
+
+        # Reaproveita do cache se o arquivo não mudou (mesmo mtime e tamanho)
+        if chave in cache:
+            mtime_cache, tamanho_cache, emb_cache = cache[chave]
+            if mtime_cache == mtime and tamanho_cache == tamanho:
+                embeddings[caminho] = emb_cache
+                reaproveitados += 1
+                continue
 
         try:
             img = PILImage.open(caminho).convert("RGB")
@@ -217,13 +304,22 @@ def extrair_embeddings(caminhos, model, preprocess, device):
 
             # Sempre devolve em float32: a etapa de comparação (numpy/torch
             # em CPU) e o restante do script trabalham nessa precisão.
-            embeddings[caminho] = emb.squeeze(0).to(torch.float32).cpu()
+            emb_final = emb.squeeze(0).to(torch.float32).cpu()
+            embeddings[caminho] = emb_final
+
+            if pasta_raiz and mtime is not None:
+                cache[chave] = (mtime, tamanho, emb_final)
+                desde_ultimo_save += 1
 
         except Exception as e:
             # Limpa a linha da barra antes de imprimir o erro, senão o
             # erro fica colado/misturado com o texto da barra.
             sys.stdout.write("\n")
             print(f"  Erro em {caminho.name}: {e}")
+
+        if pasta_raiz and desde_ultimo_save >= INTERVALO_SALVAR:
+            salvar_cache_embeddings(pasta_raiz, cache)
+            desde_ultimo_save = 0
 
     barra_progresso(
         atual=total,
@@ -233,6 +329,14 @@ def extrair_embeddings(caminhos, model, preprocess, device):
         detalhe="concluído",
         finalizar=True,
     )
+
+    if pasta_raiz:
+        salvar_cache_embeddings(pasta_raiz, cache)
+        if reaproveitados:
+            print(
+                f"{reaproveitados}/{total} imagens reaproveitadas do cache "
+                f"(não precisaram passar pelo CLIP de novo)."
+            )
 
     return embeddings
 
@@ -275,12 +379,6 @@ def ordenar_e_marcar_grupo(infos_grupo: list[InfoImagem]):
 # ---------------- AGRUPAMENTO POR SIMILARIDADE ----------------
 
 def buscar_duplicatas(pasta: Path, threshold: float) -> list[list[InfoImagem]]:
-    PASTAS_IGNORADAS = {
-        ".lixeira",
-        ".git",
-        "__pycache__"
-    }
-
     arquivos = sorted([
         p for p in pasta.rglob("*")
         if (
@@ -296,7 +394,7 @@ def buscar_duplicatas(pasta: Path, threshold: float) -> list[list[InfoImagem]]:
     print(f"{len(arquivos)} imagens encontradas. Calculando embeddings CLIP...")
 
     model, preprocess, device = carregar_clip()
-    embeddings = extrair_embeddings(arquivos, model, preprocess, device)
+    embeddings = extrair_embeddings(arquivos, model, preprocess, device, pasta_raiz=pasta)
 
     paths = list(embeddings.keys())
     n = len(paths)

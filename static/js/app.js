@@ -43,6 +43,48 @@ async function analisar(){
         document.getElementById("threshold").value
     );
 
+    // Antes de rodar a análise pesada do zero, checa se já existe uma
+    // análise salva (checkpoint) para essa pasta — pode ter sobrado de
+    // uma sessão anterior interrompida (queda de luz, fechou o navegador
+    // etc). Se existir, oferece retomar em vez de reprocessar tudo.
+    try{
+
+        const respCheckpoint = await fetch(
+            "/api/checkpoint?pasta="+encodeURIComponent(pasta)
+        );
+
+        const checkpoint = await respCheckpoint.json();
+
+        if(checkpoint.existe){
+
+            const data = new Date(checkpoint.timestamp*1000);
+
+            const quer = confirm(
+                "Encontrei uma análise salva para esta pasta:\n"+
+                checkpoint.total_grupos+" grupo(s), "+
+                checkpoint.total_imagens+" imagem(ns)\n"+
+                "Threshold usado: "+checkpoint.threshold+"\n"+
+                "Salva em: "+data.toLocaleString()+"\n\n"+
+                "Clique OK para RETOMAR essa análise (rápido), ou "+
+                "Cancelar para analisar do zero (pode levar horas)."
+            );
+
+            if(quer){
+
+                await retomar(pasta);
+                return;
+
+            }
+
+        }
+
+    }
+    catch(e){
+        // se a checagem de checkpoint falhar por qualquer motivo, segue
+        // o fluxo normal de análise do zero em vez de travar o usuário
+        console.warn("Não foi possível checar checkpoint:", e);
+    }
+
     btnAnalisar.disabled=true;
     btnAnalisar.innerHTML="Analisando...";
 
@@ -72,6 +114,58 @@ async function analisar(){
         atualizarEstatisticas();
 
         mostrarGrupo();
+
+    }
+    catch(e){
+
+        alert(e);
+
+    }
+
+    btnAnalisar.disabled=false;
+    btnAnalisar.innerHTML="🔍 Iniciar análise";
+
+}
+
+async function retomar(pasta){
+
+    btnAnalisar.disabled=true;
+    btnAnalisar.innerHTML="Retomando...";
+
+    document.getElementById("lblStatus").innerHTML="Carregando análise salva...";
+
+    try{
+
+        const response=await fetch("/api/retomar",{
+
+            method:"POST",
+
+            headers:{
+                "Content-Type":"application/json"
+            },
+
+            body:JSON.stringify({
+                pasta
+            })
+
+        });
+
+        if(!response.ok){
+
+            alert("Não foi possível retomar a análise salva.");
+
+        }
+        else{
+
+            grupos=await response.json();
+
+            grupoAtual=0;
+
+            atualizarEstatisticas();
+
+            mostrarGrupo();
+
+        }
 
     }
     catch(e){
@@ -253,14 +347,43 @@ async function manter(caminho){
 
     mostrarGrupo();
 
+    // sincroniza com o checkpoint salvo em disco, para que essa decisão
+    // não se perca numa queda de luz ou F5 antes de você clicar "Remover"
+    try{
+
+        await fetch("/api/manter",{
+
+            method:"POST",
+
+            headers:{
+                "Content-Type":"application/json"
+            },
+
+            body:JSON.stringify({
+
+                arquivo:caminho
+
+            })
+
+        });
+
+    }
+    catch(e){
+
+        console.warn("Não foi possível sincronizar 'manter' com o checkpoint:", e);
+
+    }
+
 }
 
 async function remover(caminho){
 
     caminho = decodeURIComponent(caminho);
 
-    if(!confirm("Mover imagem para a lixeira?"))
-        return;
+    // Sem confirm() aqui de propósito: a imagem vai para a .lixeira (não
+    // é apagada de verdade) e há o botão "Desfazer última remoção" para
+    // reverter qualquer engano. Pedir confirmação a cada clique seria
+    // inviável numa revisão de milhares de imagens.
 
     const response = await fetch("/api/remover",{
 
@@ -322,11 +445,26 @@ async function desfazer(){
 
     const json=await response.json();
 
+    const status=document.getElementById("lblStatus");
+
     if(json.success){
 
-        alert("Última remoção desfeita.");
+        status.innerHTML="Última remoção desfeita.";
 
     }
+    else{
+
+        status.innerHTML="Nada para desfazer.";
+
+    }
+
+    // volta ao status anterior depois de um instante, sem travar a tela
+    // com um alert() — útil pra quem usa desfazer várias vezes em seguida
+    setTimeout(()=>{
+
+        status.innerHTML="Analisando grupo "+(grupoAtual+1);
+
+    },2000);
 
 }
 
