@@ -1,3 +1,44 @@
+# ===================================================================
+# Modelos e bibliotecas pesadas (já existentes no projeto)
+# ===================================================================
 /__pycache__
 /gfpgan
 /models
+
+# ===================================================================
+# Python
+# ===================================================================
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+
+# ===================================================================
+# Arquivos gerados pelo Image Duplicate Manager
+# Esses aparecem dentro de QUALQUER pasta de imagens analisada pelo
+# usuário (não só na raiz do projeto), então o padrão precisa casar
+# em qualquer nível — sem a barra inicial.
+# ===================================================================
+
+# pasta onde as imagens removidas são movidas (nunca apagadas de fato)
+.lixeira/
+
+# checkpoint da análise + progresso de revisão (manter/remover)
+.checkpoint_analise.json
+.checkpoint_analise.json.tmp
+
+# cache de embeddings CLIP (evita reprocessar imagens já analisadas)
+.cache_embeddings.pkl
+.cache_embeddings.pkl.tmp
+
+# relatórios Excel gerados pelo CLI standalone (buscar_duplicatas.py) —
+# são saída local/temporária, não fazem parte do código do projeto
+*.xlsx
+
+# ===================================================================
+# Sistema operacional
+# ===================================================================
+Thumbs.db
+desktop.ini
+.DS_Store
